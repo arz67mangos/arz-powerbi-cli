@@ -403,6 +403,26 @@ def add_column(text: str, name: str, dtype: str) -> str:
     return _join(_splice(lines, at, _column_block(name, dtype)))
 
 
+def add_calculated_column(text: str, name: str, expression: str, dtype: str | None = None) -> str:
+    """DAX calculated column. Without DTYPE the engine infers the type when it calculates."""
+    lines = text.splitlines()
+    if _find(lines, "column", name) or _find(lines, "measure", name):
+        raise ValueError(f"'{name}' already exists in this table")
+    if not expression or not expression.strip():
+        raise ValueError("Column expression must not be empty")
+    expr = expression.strip().splitlines()
+    blk = [f"\tcolumn {quote_name(name)} = {expr[0].strip()}"] if len(expr) == 1 else \
+        [f"\tcolumn {quote_name(name)} ="] + ["\t\t\t" + x if x.strip() else "" for x in expr]
+    blk += [f"\t\tdataType: {dtype or 'string'}"] + ([] if dtype else ["\t\tisDataTypeInferred"])
+    blk += [f"\t\tlineageTag: {uuid.uuid4()}", "\t\tsummarizeBy: " + ("sum" if dtype in NUMERIC else "none"),
+            "", "\t\tannotation SummarizationSetBy = Automatic"]
+    kids = child_blocks(lines, 1)
+    cols = [k for k in kids if k["kind"] == "column"]
+    parts = [k for k in kids if k["kind"] == "partition"]
+    at = cols[-1]["end"] if cols else (parts[0]["start"] if parts else len(lines))
+    return _join(_splice(lines, at, blk))
+
+
 def remove_column(text: str, name: str) -> str:
     lines = text.splitlines()
     b = _find(lines, "column", name)

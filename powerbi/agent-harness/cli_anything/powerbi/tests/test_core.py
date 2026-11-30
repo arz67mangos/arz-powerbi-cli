@@ -6,6 +6,8 @@ import pytest
 
 from cli_anything.powerbi.core import tmdl
 from cli_anything.powerbi.core import project as P
+from cli_anything.powerbi.core import report as R
+from cli_anything.powerbi.core import visuals as V
 from cli_anything.powerbi.core.session import Session
 from cli_anything.powerbi.utils import powerbi_backend as pbi
 from cli_anything.powerbi.tests.conftest import DS_ID, WS_ID
@@ -1272,3 +1274,132 @@ def test_bom_files_flagged_and_rewritten(proj):
     again.save()
     assert not pagej.read_bytes().startswith(b"\xef\xbb\xbf") and not tbl.read_bytes().startswith(b"\xef\xbb\xbf")
     assert not [i for i in P.Project(str(proj.pbip)).validate() if "BOM" in i["message"]]
+
+
+def _png(path):
+    import struct
+    import zlib
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"\x10\x20\x30" * 2 for _ in range(2))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    return path
+
+
+def test_images_background_and_visual(proj, tmp_path):
+    img = _png(tmp_path / "Logo Mark.png")
+    item = proj.page_background_image("Page 1", str(img), transparency=30, scaling="Fill")
+    vid = proj.add_image("Page 1", str(img), 10, 10, 50, 50)
+    proj.save()
+    rep = json.loads(proj.rfiles["definition/report.json"])
+    items = [i for p in rep["resourcePackages"] if p["type"] == "RegisteredResources" for i in p["items"]]
+    assert len([i for i in items if i["type"] == "Image"]) == 2 and item.startswith("Logo_Mark")
+    assert (proj.report_dir / "StaticResources/RegisteredResources" / item).read_bytes() == img.read_bytes()
+    pid = proj.pages()[0]["id"]
+    bg = json.loads(proj.rfiles[f"definition/pages/{pid}/page.json"])["objects"]["background"][0]["properties"]
+    assert bg["image"]["image"]["url"]["expr"]["ResourcePackageItem"]["ItemName"] == item
+    assert bg["image"]["image"]["scaling"]["expr"]["Literal"]["Value"] == "'Fill'"
+    assert bg["transparency"]["expr"]["Literal"]["Value"] == "30D"
+    v = _visual(proj, vid)
+    assert v["visualType"] == "image"
+    assert "ResourcePackageItem" in v["objects"]["general"][0]["properties"]["imageUrl"]["expr"]
+    with pytest.raises(P.ProjectError, match="Fit, Fill or Normal"):
+        proj.page_background_image("Page 1", str(img), scaling="Stretch")
+
+
+def test_shape_nav_hide_and_lint(proj):
+    proj.add_page("Two")
+    proj.add_page("Three")
+    sid = proj.add_shape("Page 1", "rectangleRounded", 0, 0, 400, 300, fill="#FFFFFF", line="#112233",
+                         line_width=2, radius=10)
+    s = _visual(proj, sid)
+    assert s["visualType"] == "shape"
+    assert s["objects"]["shape"][0]["properties"]["roundEdge"]["expr"]["Literal"]["Value"] == "10L"
+    assert s["objects"]["outline"][0]["selector"] == {"id": "default"}
+    nav = proj.page_nav(["Page 1", "Two", "Three"])
+    assert "back" not in nav[0] and "next" not in nav[2] and {"back", "next"} <= set(nav[1])
+    two = proj._page("Two")
+    btn = json.loads(proj.rfiles[f"definition/pages/{two['id']}/visuals/{nav[1]['next']}/visual.json"])
+    link = btn["visual"]["visualContainerObjects"]["visualLink"][0]["properties"]
+    assert link["navigationSection"]["expr"]["Literal"]["Value"] == f"'{proj._page('Three')['id']}'"
+    assert btn["howCreated"] == "InsertVisualButton"
+    proj.add_visual("Page 1", "card", ["sum(Sales.Amount)"], x=500, y=0, width=200, height=100)
+    b = proj.add_visual("Page 1", "card", ["sum(Sales.Amount)"], x=550, y=50, width=200, height=100)
+    assert any("overlaps" in i["message"] for i in proj.check_visuals("Page 1"))
+    proj.set_hidden("Page 1", b, True)
+    assert not any("overlaps" in i["message"] for i in proj.check_visuals("Page 1"))
+    proj.set_hidden("Page 1", b, False)
+    assert "isHidden" not in json.loads(proj.rfiles[proj._visual_rel("Page 1", b)])
+    assert not [i for i in proj.validate() if i["level"] == "error"]
+
+
+def test_textbox_px_runs_and_rich_paragraphs(proj):
+    vid = proj.add_textbox("Page 1", [[{"text": "Big ", "size": 24},
+                                       {"text": "small", "size": 10, "bold": False, "color": "#808080",
+                                        "italic": True}],
+                                      {"runs": ["mid"], "align": "center"}], 0, 0, 500, 40, size=14)
+    paras = _visual(proj, vid)["objects"]["general"][0]["properties"]["paragraphs"]
+    r = paras[0]["textRuns"]
+    assert r[0]["textStyle"] == {"fontSize": "24pt", "fontWeight": "bold"}
+    assert r[1]["textStyle"] == {"fontSize": "10pt", "fontStyle": "italic", "color": "#808080"}
+    assert paras[1]["horizontalTextAlignment"] == "center"
+    msg = next(i["message"] for i in proj.check_visuals("Page 1") if vid in i["where"])
+    assert "24/14pt" in msg                                   # largest run per paragraph, not 24pt x 2
+    rel = proj._visual_rel("Page 1", vid)
+    body = json.loads(proj.rfiles[rel])
+    body["visual"]["objects"]["general"][0]["properties"]["paragraphs"] = [
+        {"textRuns": [{"value": "x", "textStyle": {"fontSize": "18.6667px"}}]}]
+    proj._wj(rel, body)
+    msg = next(i["message"] for i in proj.check_visuals("Page 1") if vid in i["where"])  # used to crash on 'px'
+    assert "1 line(s) of 14pt" in msg
+    assert R._font_pt("18.6667px") == pytest.approx(14.0, abs=0.01) and R._font_pt(None) == 11.0
+
+
+def test_page_duplicate_copy_rename_order(proj):
+    vid = proj.add_visual("Page 1", "card", ["sum(Sales.Amount)"])
+    grp = R.new_id()
+    proj._wj(f"definition/pages/{proj.pages()[0]['id']}/visuals/{grp}/visual.json",
+             {"$schema": R.S_VISUAL, "name": grp, "position": {"x": 0, "y": 0, "z": 0, "width": 10, "height": 10},
+              "visualGroup": {"displayName": "G", "groupMode": "ScaleMode"}})
+    rel = proj._visual_rel("Page 1", vid)
+    b = json.loads(proj.rfiles[rel])
+    b["parentGroupName"] = grp
+    proj._wj(rel, b)
+    pid = proj.duplicate_page("Page 1", "Copy")
+    copied = proj.visuals("Copy")
+    assert len(copied) == 2 and not {v["id"] for v in copied} & {vid, grp}
+    member = next(json.loads(proj.rfiles[f"definition/pages/{pid}/visuals/{v['id']}/visual.json"])
+                  for v in copied if v["type"] == "card")
+    assert member["parentGroupName"] in {v["id"] for v in copied}
+    proj.add_page("Other")
+    new = proj.copy_visual("Page 1", grp, "Other")             # the group brings its member
+    assert len(proj.visuals("Other")) == 2 and new in {v["id"] for v in proj.visuals("Other")}
+    proj.rename_page("Copy", "Renamed")
+    with pytest.raises(P.ProjectError, match="already exists"):
+        proj.rename_page("Renamed", "Other")
+    assert proj.order_pages(["Other", "Renamed"]) == ["Other", "Renamed", "Page 1"]
+    assert proj.move_page("Page 1", 1) == ["Page 1", "Other", "Renamed"]
+
+
+def test_calculated_column_and_azure_map(proj):
+    assert proj.add_calc_column("Sales", "Band", 'IF(Sales[Amount] >= 100, "High", "Low")') == "inferred"
+    assert proj.add_calc_column("Sales", "Double", "Sales[Amount] * 2", "number") == "double"
+    text = proj.files[proj._table_rel("Sales")]
+    assert '\tcolumn Band = IF(Sales[Amount] >= 100, "High", "Low")\n\t\tdataType: string\n' \
+           '\t\tisDataTypeInferred' in text
+    cols = {c["name"]: c for c in proj.table("Sales")["columns"]}
+    assert cols["Double"]["expression"] == "Sales[Amount] * 2"
+    with pytest.raises(P.ProjectError, match="already exists"):
+        proj.add_calc_column("Sales", "Band", "1")
+    with pytest.raises(P.ProjectError, match="Unknown type"):
+        proj.add_calc_column("Sales", "X", "1", "money")
+    vid = proj.add_visual("Page 1", "azureMap", roles={"Y": ["Sales.Amount"], "X": ["Sales.Amount"],
+                                                       "Series": ["Sales.Band"], "Size": ["sum(Sales.Amount)"]})
+    v = _visual(proj, vid)
+    assert v["visualType"] == "azureMap" and "Column" in v["query"]["queryState"]["Y"]["projections"][0]["field"]
+    with pytest.raises(P.ProjectError, match="not both"):
+        proj.add_visual("Page 1", "azuremap", category="Sales.Product", roles={"Y": ["Sales.Amount"]})
+    assert "mapControls" in V.props_for("azureMap") and "tileShape" in V.props_for("shape")["shape"]
+    assert not [i for i in proj.validate() if i["level"] == "error"]

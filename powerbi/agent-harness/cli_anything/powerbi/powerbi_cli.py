@@ -425,6 +425,23 @@ def rel_remove(rel_id):
     emit({"removed": rel_id}, msg="Removed relationship")
 
 
+@cli.group()
+def column():
+    """Calculated (DAX) columns."""
+
+
+@column.command("add")
+@click.argument("table")
+@click.argument("name")
+@click.option("--dax", "expression", required=True, help="DAX expression, e.g. IF([Age] < 30, \"Under 30\", \"30+\")")
+@click.option("--type", "dtype", help="string|int64|double|decimal|boolean|dateTime (default: inferred by Desktop)")
+@handle
+def column_add(table, name, expression, dtype):
+    """Add a DAX calculated column to TABLE (Desktop computes it on the next refresh)."""
+    t = _mutate().add_calc_column(table, name, expression, dtype)
+    emit({"table": table, "column": name, "dataType": t}, msg=f"Added calculated column {table}[{name}]")
+
+
 # ── import (Get Data) ───────────────────────────────────────────────────
 
 def _pairs(items, what="COL=VALUE") -> list[tuple[str, str]]:
@@ -832,6 +849,74 @@ def page_format(name, settings, background, wallpaper):
     emit({"page": name, "objects": _mutate().format_page(name, parsed)}, msg=f"Formatted page {name}")
 
 
+@page.command("background")
+@click.argument("name")
+@click.option("--image", "image", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="Image file for the page canvas")
+@click.option("--transparency", default=0, show_default=True, type=click.IntRange(0, 100))
+@click.option("--scaling", default="Fit", show_default=True, type=click.Choice(["Fit", "Fill", "Normal"]))
+@handle
+def page_background(name, image, transparency, scaling):
+    """Set a page's canvas background image (copied into the report's registered resources)."""
+    item = _mutate().page_background_image(name, image, transparency, scaling)
+    emit({"page": name, "image": item}, msg=f"Set {name} background to {item}")
+
+
+@page.command("nav")
+@click.argument("pages", nargs=-1, required=True)
+@click.option("--arrows", is_flag=True, help="Back/next arrow buttons (the default and only style)")
+@click.option("--x", type=float, help="Left of the back button (default: bottom-right corner)")
+@click.option("--y", type=float, help="Top of the buttons")
+@click.option("--size", default=32.0, show_default=True, help="Button height (width is 1.375x)")
+@click.option("--color", help="Arrow colour #RRGGBB")
+@click.option("--fill", help="Button fill #RRGGBB")
+@handle
+def page_nav(pages, arrows, x, y, size, color, fill):
+    """Add back/next page-navigation buttons across PAGES in order (first: next only, last: back only)."""
+    if len(pages) < 2:
+        raise ValueError("Give at least two pages, in navigation order")
+    res = _mutate().page_nav(list(pages), x, y, size, color=color, fill=fill)
+    emit([{"page": r["page"], "back": r.get("back", ""), "next": r.get("next", "")} for r in res],
+         msg=f"Added navigation buttons to {len(res)} page(s)")
+
+
+@page.command("duplicate")
+@click.argument("source")
+@click.argument("new_name")
+@handle
+def page_duplicate(source, new_name):
+    """Copy a page with all its visuals (new ids) to a new page at the end."""
+    pid = _mutate().duplicate_page(source, new_name)
+    emit({"page": new_name, "id": pid}, msg=f"Duplicated {source} as {new_name}")
+
+
+@page.command("rename")
+@click.argument("old")
+@click.argument("new")
+@handle
+def page_rename(old, new):
+    """Rename a page (display name; the page id and navigation links stay)."""
+    pid = _mutate().rename_page(old, new)
+    emit({"id": pid, "page": new}, msg=f"Renamed {old} to {new}")
+
+
+@page.command("order")
+@click.argument("pages", nargs=-1, required=True)
+@handle
+def page_order(pages):
+    """Put these pages first, in this order; other pages follow in their current order."""
+    emit({"order": _mutate().order_pages(list(pages))}, msg="Page order updated")
+
+
+@page.command("move")
+@click.argument("name")
+@click.argument("position", type=click.IntRange(1))
+@handle
+def page_move(name, position):
+    """Move a page to POSITION (1 = first tab)."""
+    emit({"order": _mutate().move_page(name, position)}, msg=f"Moved {name} to position {position}")
+
+
 def _chart_spec(spec: str) -> dict:
     """TYPE:CATEGORY:VALUE[,VALUE...][:Title] e.g. column:Orders.Category:[Total Sales]:Sales by category"""
     return suggest_mod.parse_chart(spec)
@@ -938,14 +1023,37 @@ def visual_list(page_name):
 @click.option("--align", type=click.Choice(["left", "center", "right"]), help="Textbox alignment")
 @click.option("--bg", help="Textbox background #RRGGBB")
 @click.option("--border", help="Textbox border colour #RRGGBB")
-@click.option("--radius", type=int, help="Textbox border corner radius")
+@click.option("--radius", type=int, help="Textbox border corner radius; shape rounded corners")
+@click.option("--paragraphs", help="Textbox rich text: JSON list of paragraphs (or @file.json); see help above")
+@click.option("--file", "image_file", type=click.Path(exists=True, dir_okay=False), help="Image file (KIND image)")
+@click.option("--shape", "shape_kind", default="rectangle", show_default=True,
+              help="Shape type (KIND shape): rectangle, rectangleRounded, oval, line, ...")
+@click.option("--fill", help="Shape fill #RRGGBB or none")
+@click.option("--line", help="Shape outline #RRGGBB or none")
+@click.option("--line-width", type=int, help="Shape outline weight")
+@click.option("--transparency", type=click.IntRange(0, 100), default=0, show_default=True, help="Shape fill transparency")
 @handle
 def visual_add(page_name, kind, fields, category, roles, x, y, width, height, title, mode,
-               size, bold, color, align, bg, border, radius):
-    """Place one visual. KIND: a built-in type (see 'visual types'), textbox, or a custom visual.
+               size, bold, color, align, bg, border, radius, paragraphs, image_file, shape_kind, fill, line,
+               line_width, transparency):
+    """Place one visual. KIND: a built-in type (see 'visual types'), textbox, image, shape, or a custom visual.
 
-    Textbox: each -f is one paragraph; style with --size --color --align --bg --border --radius."""
+    \b
+    Textbox: each -f is one paragraph; style with --size --color --align --bg --border --radius.
+    Mixed styles in one line: --paragraphs '[[{"text": "Bold ", "bold": true}, {"text": "plain", "bold": false,
+      "size": 12, "color": "#5B6B80"}], {"runs": ["Centred"], "align": "center"}]'
+      run keys: text size color bold italic underline font url; unset keys use --size/--bold/--color.
+    Image: --file logo.png.  Shape: --shape rectangleRounded --fill #FFFFFF --line #C9D6E8 --radius 10."""
     p = _mutate()
+    if kind.lower() == "image":
+        if not image_file:
+            raise ValueError("image needs --file IMAGE")
+        vid = p.add_image(page_name, image_file, x, y, width, height)
+        return emit({"page": page_name, "id": vid, "type": "image"}, msg=f"Added image {vid}")
+    if kind.lower() == "shape":
+        vid = p.add_shape(page_name, shape_kind, x, y, width, height, fill=fill, transparency=transparency,
+                          line=line, line_width=line_width, radius=radius)
+        return emit({"page": page_name, "id": vid, "type": "shape"}, msg=f"Added shape {vid}")
     bound = {}
     for r in roles:
         if "=" not in r:
@@ -953,14 +1061,20 @@ def visual_add(page_name, kind, fields, category, roles, x, y, width, height, ti
         k, v = r.split("=", 1)
         bound.setdefault(k.strip(), []).append(v.strip())
     if kind.lower() == "textbox":
-        if not fields:
-            raise ValueError("textbox needs --field 'text'")
-        vid = p.add_textbox(page_name, list(fields), x, y, width, height, size=size, bold=bold, color=color,
+        if paragraphs:
+            src = Path(paragraphs[1:]).read_text(encoding="utf-8-sig") if paragraphs.startswith("@") else paragraphs
+            text = json.loads(src)
+            if not isinstance(text, list):
+                raise ValueError("--paragraphs must be a JSON list of paragraphs")
+        elif fields:
+            text = list(fields)
+        else:
+            raise ValueError("textbox needs --field 'text' or --paragraphs JSON")
+        vid = p.add_textbox(page_name, text, x, y, width, height, size=size, bold=bold, color=color,
                             align=align, bg=bg, border=border, radius=radius)
-        need = p.textbox_min_height(size, len(fields))
-        if height < need:
-            out = {"page": page_name, "id": vid, "type": kind,
-                   "warning": f"height {height:g}px is under ~{need}px; Desktop will clip {size:g}pt text"}
+        issue = next((i for i in p.check_visuals(page_name) if vid in i["where"] and "clip" in i["message"]), None)
+        if issue:
+            out = {"page": page_name, "id": vid, "type": kind, "warning": issue["message"]}
             if not _json:
                 click.secho("! " + out["warning"], fg="yellow", err=True)
             emit(out, msg=f"Added {kind} {vid}")
@@ -1044,6 +1158,37 @@ def visual_sort(page_name, visual_id, field, asc):
     """Sort a visual by one of its fields."""
     res = _mutate().sort_visual(page_name, visual_id, field, descending=not asc)
     emit({"id": visual_id, **res}, msg=f"Sorted {visual_id} by {res['sort']} {res['direction']}")
+
+
+@visual.command("hide")
+@click.argument("page_name")
+@click.argument("visual_id")
+@handle
+def visual_hide(page_name, visual_id):
+    """Hide a visual (Selection pane eye icon; e.g. for bookmark toggles)."""
+    _mutate().set_hidden(page_name, visual_id, True)
+    emit({"id": visual_id, "hidden": True}, msg=f"Hid {visual_id}")
+
+
+@visual.command("show")
+@click.argument("page_name")
+@click.argument("visual_id")
+@handle
+def visual_show(page_name, visual_id):
+    """Show a hidden visual."""
+    _mutate().set_hidden(page_name, visual_id, False)
+    emit({"id": visual_id, "hidden": False}, msg=f"Showed {visual_id}")
+
+
+@visual.command("copy")
+@click.argument("src_page")
+@click.argument("visual_id")
+@click.argument("dst_page")
+@handle
+def visual_copy(src_page, visual_id, dst_page):
+    """Copy a visual (a group brings its members) to DST_PAGE with a new id, same position."""
+    vid = _mutate().copy_visual(src_page, visual_id, dst_page)
+    emit({"page": dst_page, "id": vid, "from": visual_id}, msg=f"Copied {visual_id} to {dst_page} as {vid}")
 
 
 @visual.command("move")
@@ -1386,12 +1531,23 @@ def desktop_reload(path, page, wait_s, settle, refresh, discard_changes, shot):
 @click.option("--settle", default=15.0, show_default=True)
 @click.option("--page-settle", default=5.0, show_default=True, help="Seconds to let each page render")
 @click.option("--discard-changes", is_flag=True, help="If Desktop asks to save, click ONLY 'Don't save'")
+@click.option("--no-reload", is_flag=True, help="Capture the window as it is now (no close/reopen/refresh)")
 @handle
-def desktop_verify(path, pages, out_dir, wait_s, settle, page_settle, discard_changes):
-    """Reload + refresh, screenshot every page, and run check-visuals. Prints the PNG paths."""
-    res, stem = _reload(path, None, wait_s, settle, True, discard_changes)
+def desktop_verify(path, pages, out_dir, wait_s, settle, page_settle, discard_changes, no_reload):
+    """Reload + refresh, screenshot every page, and run check-visuals. Prints the PNG paths.
+
+    Uses Windows APIs only (no mouse/keyboard control), so it works with computer use off. It never
+    answers a save prompt unless you pass --discard-changes."""
+    if no_reload:
+        stem = _desktop_target(path)[1]
+        res = {"title": pbi._main_window(stem)["title"], "refresh_note": "not reloaded"}
+    else:
+        res, stem = _reload(path, None, wait_s, settle, True, discard_changes)
     proj = proj_mod.Project(_desktop_target(path)[0])
-    names = [p["displayName"] for p in proj.pages()] if pages == "all" else         [proj._page(n.strip())["displayName"] for n in pages.split(",")]
+    if pages == "all":
+        names = [p["displayName"] for p in proj.pages()]
+    else:
+        names = [proj._page(n.strip())["displayName"] for n in pages.split(",")]
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     shots = []
     for i, name in enumerate(names, 1):
@@ -1420,10 +1576,17 @@ def desktop_verify(path, pages, out_dir, wait_s, settle, page_settle, discard_ch
 @desktop.command("screenshot")
 @click.argument("out", type=click.Path(dir_okay=False))
 @click.option("--file", "path", help=".pbip whose window to capture (default: the open project)")
+@click.option("--page", help="Switch Desktop to this page tab first (exact page name)")
 @handle
-def desktop_screenshot(out, path):
-    """Save a PNG of the Power BI Desktop window showing this report (as it is on screen now)."""
+def desktop_screenshot(out, path, page):
+    """Save a PNG of the Power BI Desktop window showing this report (as it is on screen now).
+
+    Uses PrintWindow, so it works while the window is covered and with computer use off."""
     path, stem = _desktop_target(path)
+    if page:
+        if not pbi.show_page(stem, page):
+            raise pbi.PowerBIError(f"Couldn't switch Desktop to page '{page}'")
+        time.sleep(3)
     emit(pbi.screenshot_desktop(stem, out), msg=f"Saved {out}")
 
 

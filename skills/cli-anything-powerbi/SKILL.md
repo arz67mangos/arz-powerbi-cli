@@ -156,6 +156,13 @@ Report pages and consistent grid layouts.
 | `suggest` | Suggest visuals for a table from its column types (and sampled source values). |
 | `template` | Generate a full dashboard page (KPI cards, slicers, charts, table) from the model. |
 | `generate` | Build a themed multi-page report from a JSON data description. |
+| `format` | Page background/wallpaper colour or OBJECT.PROPERTY=VALUE. |
+| `background` | Page background image: --image FILE --transparency N --scaling Fit/Fill/Normal. |
+| `nav` | Back/next navigation buttons across PAGES in order (--arrows). |
+| `duplicate` | Copy a page with all its visuals. |
+| `rename` | Rename a page. |
+| `order` | Put the listed pages first, in that order. |
+| `move` | Move a page to a 1-based position. |
 
 ### Visual
 
@@ -171,6 +178,20 @@ Visuals on a page.
 | `color` | Set data colours: whole visual, one series, or one category value. |
 | `sort` | Sort a visual by one of its fields. |
 | `move` | Move/resize a visual. |
+| `hide` / `show` | Hide or show a visual (isHidden). |
+| `copy` | Copy a visual (a group brings its members) to another page. |
+| `props` | Format objects/properties for a type (e.g. azureMap, shape). |
+
+`visual add` also takes `image --file FILE`, `shape --shape rectangleRounded --fill --line --line-width
+--radius --transparency`, and `textbox --paragraphs JSON` (runs with text/size/color/bold/italic/underline/font/url).
+
+### Column
+
+Calculated columns.
+
+| Command | Description |
+|---------|-------------|
+| `add` | `column add TABLE NAME --dax EXPR [--type]`. Desktop computes it on refresh, which needs the table's source file. |
 
 ### Visual Custom
 
@@ -239,6 +260,10 @@ Power BI Desktop integration.
 |---------|-------------|
 | `find` | Locate the Power BI Desktop executable. |
 | `open` | Open a .pbip in Power BI Desktop (defaults to the open project). |
+| `reload` | Close (answers a save prompt only with --discard-changes), reopen, refresh, optional screenshot. First open can take ~10 min: raise --wait. |
+| `verify` | Reload + refresh, a PNG per page, check-visuals. --no-reload uses the open window. |
+| `screenshot` | Capture the Desktop window (PrintWindow, no computer-use needed; --page to switch first). |
+| `windows` | List open Desktop windows. |
 
 ### Session
 

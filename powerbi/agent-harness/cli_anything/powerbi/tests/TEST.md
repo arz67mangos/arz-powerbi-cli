@@ -195,6 +195,23 @@ Tests: +4 (3 unit, 1 E2E). The reload itself isn't in the automated suite becaus
 
 ---
 
+## Report-building round (2026-11-30): images, shapes, navigation, page ops, maps
+
+Asked for by a session building a multi-page report:
+- `page background --image`, `visual add image --file`, `visual add shape` (rectangle, line, ...).
+- `page nav PAGES --arrows`; `visual hide/show`; `visual copy`; `page duplicate/rename/order/move`.
+- `column add TABLE NAME --dax` (calculated column, computed by Desktop on refresh).
+- Rich textbox `--paragraphs` JSON; check-visuals reads `px` sizes (it crashed on `18.6667px`),
+  skips hidden visuals for overlaps, and sizes each paragraph from its largest run.
+- `azureMap` type, roles and `mapControls`/`bubbleLayer` props; Location plus lat/long is refused.
+- `desktop verify --no-reload`, `desktop screenshot --page`; refresh re-clicks "Refresh now" when the
+  first click is ignored during a slow load.
+- Desktop checks (scratch project): every item above rendered as expected; see POWERBI.md.
+
+Tests: +5 unit. CLI wiring smoke-tested on a scratch copy (all commands, then `project validate`: valid).
+
+---
+
 ## Feedback round (2026-11-21): fixes from building a real CA2 dashboard
 
 Reported by the Data Fluency session after building a one-page dashboard in a Desktop-saved PBIP:
@@ -211,7 +228,7 @@ follow the reporting session's hand edits, which Desktop accepted.
 
 ---
 
-## Test Results (2026-11-21, after the Desktop verify round; Windows 11, Python 3.14, `CLI_ANYTHING_FORCE_INSTALLED=1`)
+## Test Results (2026-11-30, after the report-building round; Windows 11, Python 3.14, `CLI_ANYTHING_FORCE_INSTALLED=1`)
 
 ```
 cli_anything/powerbi/tests/test_core.py::test_quote_roundtrip PASSED     [  0%]
@@ -386,7 +403,7 @@ cli_anything/powerbi/tests/test_full_e2e.py::TestLiveService::test_dax_row SKIPP
 
 ### Summary
 
-- **165 passed, 2 skipped, 0 failed** (100% of runnable tests; 2 new in the Desktop verify round, 4 in the Desktop loop round). The 129 from earlier rounds all still pass; 24 tests are new in refinement 4 (22 unit, 2 E2E). One older test changed: it used `gauge` as its example of an unsupported type.
+- **170 passed, 2 skipped, 0 failed** (100% of runnable tests; 5 new in the report-building round, 2 new in the Desktop verify round, 4 in the Desktop loop round). The 129 from earlier rounds all still pass; 24 tests are new in refinement 4 (22 unit, 2 E2E). One older test changed: it used `gauge` as its example of an unsupported type.
 - Subprocess tests ran the installed `cli-anything-powerbi.exe` (not the module fallback).
 
 ### Real-backend verification

@@ -320,6 +320,10 @@ class ReportMixin:
             binds.setdefault(name, []).extend([fs] if isinstance(fs, str) else fs)
         if not any(binds.values()):
             raise ProjectError(f"'{kind}' needs at least one field")
+        if vtype == "azureMap" and binds.get("Category") and (binds.get("X") or binds.get("Y")):
+            raise ProjectError("azureMap: give either a Location (-c Table.City) or latitude/longitude "
+                               "(-r Y=Table.Lat -r X=Table.Long), not both; Desktop shows 'Remove Location to "
+                               "display latitude and longitude pairs'")
         for r, d in rdefs.items():
             if d["required"] and not binds.get(r):
                 raise ProjectError(f"'{kind}' needs a category field (--category)" if r == cat_role else
@@ -371,12 +375,7 @@ class ReportMixin:
             style["fontWeight"] = "bold"
         if color:
             style["color"] = color.upper()
-        paras = []
-        for t in [text] if isinstance(text, str) else text:
-            para = {"textRuns": [{"value": t, "textStyle": dict(style)}]}
-            if align:
-                para["horizontalTextAlignment"] = align
-            paras.append(para)
+        paras = [_paragraph(t, style, align) for t in ([text] if isinstance(text, (str, dict)) else text)]
         visual = {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": paras}}]}}
         box = {}
         if bg:
@@ -606,6 +605,223 @@ class ReportMixin:
             self._rdel(rel)
         return guid
 
+    # ── images ──
+    def _register_image(self, path) -> str:
+        """Copy an image into RegisteredResources (as Desktop does) and return its item name."""
+        from cli_anything.powerbi.core.project import ProjectError
+        self._pbir()
+        f = Path(path)
+        if not f.is_file():
+            raise ProjectError(f"Image not found: {path}")
+        if f.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".svg", ".bmp", ".webp"):
+            raise ProjectError(f"{f.name}: use a .png, .jpg, .gif, .svg, .bmp or .webp image")
+        safe = re.sub(r"[^A-Za-z0-9_-]", "_", f.stem) or "image"
+        name = f"{safe}{random.randint(10**14, 10**15 - 1)}{f.suffix.lower()}"   # Desktop-style unique suffix
+        rep_ = self._rj("definition/report.json")
+        pk = rep_.setdefault("resourcePackages", [])
+        reg = next((x for x in pk if x.get("type") == "RegisteredResources"), None)
+        if reg is None:
+            reg = {"name": "RegisteredResources", "type": "RegisteredResources", "items": []}
+            pk.append(reg)
+        reg.setdefault("items", []).append({"name": name, "path": name, "type": "Image"})
+        self._wj("definition/report.json", rep_)
+        self.rfiles[f"{THEME_DIR}/{name}"] = f.read_bytes()        # bytes: save() writes them as-is
+        self.dirty.add(f"{RP}{THEME_DIR}/{name}")
+        return name
+
+    @staticmethod
+    def _image_url(item) -> dict:
+        return {"expr": {"ResourcePackageItem": {"PackageName": "RegisteredResources", "PackageType": 1,
+                                                 "ItemName": item}}}
+
+    def page_background_image(self, page_ref, path, transparency=0, scaling="Fit") -> str:
+        """Page canvas image (Format > Canvas background > Image)."""
+        from cli_anything.powerbi.core.project import ProjectError
+        if scaling not in ("Fit", "Fill", "Normal"):
+            raise ProjectError("--scaling must be Fit, Fill or Normal")
+        p = self._page(page_ref)
+        item = self._register_image(path)
+        rel = f"definition/pages/{p['id']}/page.json"
+        body = self._rj(rel)
+        entries = body.setdefault("objects", {}).setdefault("background", [])
+        entry = next((e for e in entries if "selector" not in e), None)
+        if entry is None:
+            entry = {"properties": {}}
+            entries.insert(0, entry)
+        entry.setdefault("properties", {}).update({
+            "image": {"image": {"name": _lit(Path(path).name), "url": self._image_url(item),
+                                "scaling": _lit(scaling)}},
+            "transparency": V.literal(str(transparency), "transparency")})
+        self._wj(rel, body)
+        return item
+
+    def add_image(self, page_ref, path, x=0, y=0, width=300, height=200, z=None) -> str:
+        p = self._page(page_ref)
+        item = self._register_image(path)
+        visual = {"visualType": "image",
+                  "objects": {"general": [{"properties": {"imageUrl": self._image_url(item)}}]},
+                  "drillFilterOtherVisuals": True}
+        return self._write_visual(p, visual, x, y, width, height, z)
+
+    # ── shapes and buttons ──
+    def add_shape(self, page_ref, shape="rectangle", x=0, y=0, width=300, height=200, z=None, fill=None,
+                  transparency=0, line=None, line_width=None, radius=None) -> str:
+        """Decoration shape (Insert > Shapes). shape: Desktop's tileShape, e.g. rectangle, rectangleRounded,
+        oval, line. fill/line: #RRGGBB or 'none'; radius: corner rounding for rectangleRounded."""
+        from cli_anything.powerbi.core.project import ProjectError
+        p = self._page(page_ref)
+        for nm, c in (("fill", fill), ("line", line)):
+            if c and c != "none" and not V.HEX.match(c):
+                raise ProjectError(f"--{nm} must be #RRGGBB or none, got {c!r}")
+        sel = {"id": "default"}
+        props = {"tileShape": _lit(shape)}
+        if radius is not None:
+            props["roundEdge"] = V.literal(str(int(radius)))
+        objs = {"shape": [{"properties": props}]}
+        if fill:
+            fp = {"show": V.literal("false" if fill == "none" else "true")}
+            if fill != "none":
+                fp["fillColor"] = V.literal(fill)
+                fp["transparency"] = V.literal(str(transparency), "transparency")
+            objs["fill"] = [{"properties": fp, "selector": sel}]
+        if line or line_width is not None:
+            op = {"show": V.literal("false" if line == "none" else "true")}
+            if line and line != "none":
+                op["lineColor"] = V.literal(line)
+            if line_width is not None:
+                op["weight"] = V.literal(str(int(line_width)))
+            objs["outline"] = [{"properties": op, "selector": sel}]
+        return self._write_visual(p, {"visualType": "shape", "objects": objs, "drillFilterOtherVisuals": True},
+                                  x, y, width, height, z)
+
+    def add_nav_button(self, page_ref, target_ref, icon="rightArrow", x=0, y=0, width=44, height=32, z=None,
+                       color=None, fill=None) -> str:
+        """Button that goes to TARGET page (Insert > Buttons, Action: Page navigation)."""
+        p, target = self._page(page_ref), self._page(target_ref)
+        sel = {"id": "default"}
+        objs = {"icon": [{"properties": {"shapeType": _lit(icon)}, "selector": sel}]}
+        if color:
+            objs["icon"][0]["properties"]["lineColor"] = V.literal(color)
+        if fill:
+            objs["fill"] = [{"properties": {"show": V.literal("true"), "fillColor": V.literal(fill)},
+                             "selector": sel}]
+        visual = {"visualType": "actionButton", "objects": objs,
+                  "visualContainerObjects": {"visualLink": [{"properties": {
+                      "show": V.literal("true"), "type": _lit("PageNavigation"),
+                      "navigationSection": _lit(target["id"])}}]},
+                  "drillFilterOtherVisuals": True}
+        vid = self._write_visual(p, visual, x, y, width, height, z)
+        rel = self._visual_rel(p["id"], vid)
+        body = self._rj(rel)
+        body["howCreated"] = "InsertVisualButton"
+        self._wj(rel, body)
+        return vid
+
+    def page_nav(self, page_refs, x=None, y=None, size=32, gap=8, color=None, fill=None) -> list[dict]:
+        """Back/next arrow buttons across an ordered list of pages (the first gets no back, the last no
+        next). Default position: bottom-right corner of each page."""
+        pages = [self._page(r) for r in page_refs]
+        out = []
+        for i, pg in enumerate(pages):
+            W, H = pg["width"] or 1280, pg["height"] or 720
+            bw = round(size * 1.375)
+            bx = W - 2 * bw - gap - 16 if x is None else x
+            by = H - size - 12 if y is None else y
+            made = {"page": pg["displayName"]}
+            if i > 0:
+                made["back"] = self.add_nav_button(pg["id"], pages[i - 1]["id"], "leftArrow", bx, by, bw, size,
+                                                   color=color, fill=fill)
+            if i < len(pages) - 1:
+                made["next"] = self.add_nav_button(pg["id"], pages[i + 1]["id"], "rightArrow", bx + bw + gap,
+                                                   by, bw, size, color=color, fill=fill)
+            out.append(made)
+        return out
+
+    # ── visual/page housekeeping ──
+    def set_hidden(self, page_ref, vid, hidden=True) -> bool:
+        rel = self._visual_rel(page_ref, vid)
+        body = self._rj(rel)
+        if hidden:
+            body["isHidden"] = True
+        else:
+            body.pop("isHidden", None)
+        self._wj(rel, body)
+        return hidden
+
+    def _copy_visuals(self, src_page, dst_page, vids) -> dict:
+        """Copy visual folders to DST with new ids; group membership is remapped. -> {old: new}"""
+        ids = {v: new_id() for v in vids}
+        base = len(self.visuals(dst_page["id"]))
+        for n, (old, new) in enumerate(ids.items()):
+            src = f"definition/pages/{src_page['id']}/visuals/{old}/"
+            for rel in [r for r in self.rfiles if r.startswith(src)]:
+                dst = f"definition/pages/{dst_page['id']}/visuals/{new}/" + rel[len(src):]
+                if rel.endswith("visual.json"):
+                    body = json.loads(self.rfiles[rel])
+                    body["name"] = new
+                    if body.get("parentGroupName") in ids:
+                        body["parentGroupName"] = ids[body["parentGroupName"]]
+                    else:
+                        body.pop("parentGroupName", None)
+                    body.setdefault("position", {})["tabOrder"] = base + n
+                    self._wj(dst, body)
+                else:
+                    self.rfiles[dst] = self.rfiles[rel]
+                    self.dirty.add(RP + dst)
+        return ids
+
+    def copy_visual(self, src_page_ref, vid, dst_page_ref) -> str:
+        """Copy one visual (a group brings its members) to another page, or the same page."""
+        src, dst = self._page(src_page_ref), self._page(dst_page_ref)
+        self._visual_rel(src["id"], vid)
+        members = [v["id"] for v in self.visuals(src["id"])
+                   if json.loads(self.rfiles[f"definition/pages/{src['id']}/visuals/{v['id']}/visual.json"])
+                   .get("parentGroupName") == vid]
+        return self._copy_visuals(src, dst, [vid] + members)[vid]
+
+    def duplicate_page(self, src_ref, new_name) -> str:
+        src = self._page(src_ref)
+        pid = self.add_page(new_name, src["width"] or 1280, src["height"] or 720)
+        body = self._rj(f"definition/pages/{src['id']}/page.json")
+        body.update(name=pid, displayName=new_name)
+        self._wj(f"definition/pages/{pid}/page.json", body)
+        for rel in [r for r in self.rfiles if r.startswith(f"definition/pages/{src['id']}/")
+                    and "/visuals/" not in r and not r.endswith("/page.json")]:
+            dst = rel.replace(f"pages/{src['id']}/", f"pages/{pid}/", 1)
+            self.rfiles[dst] = self.rfiles[rel]
+            self.dirty.add(RP + dst)
+        self._copy_visuals(src, self._page(pid), [v["id"] for v in self.visuals(src["id"])])
+        return pid
+
+    def rename_page(self, ref, new_name) -> str:
+        from cli_anything.powerbi.core.project import ProjectError
+        p = self._page(ref)
+        if any((q["displayName"] or "").lower() == new_name.lower() and q["id"] != p["id"] for q in self.pages()):
+            raise ProjectError(f"Page '{new_name}' already exists")
+        rel = f"definition/pages/{p['id']}/page.json"
+        body = self._rj(rel)
+        body["displayName"] = new_name
+        self._wj(rel, body)
+        return p["id"]
+
+    def order_pages(self, refs) -> list[str]:
+        """Put the listed pages first, in this order; the rest keep their order after them."""
+        ids = [self._page(r)["id"] for r in refs]
+        meta = self._pages_meta()
+        meta["pageOrder"] = ids + [x for x in meta.get("pageOrder", []) if x not in ids]
+        self._wj("definition/pages/pages.json", meta)
+        return [p["displayName"] for p in self.pages()]
+
+    def move_page(self, ref, position) -> list[str]:
+        """Move a page to POSITION (1 = first)."""
+        pid = self._page(ref)["id"]
+        meta = self._pages_meta()
+        order = [x for x in meta.get("pageOrder", []) if x != pid]
+        order.insert(max(0, min(len(order), int(position) - 1)), pid)
+        meta["pageOrder"] = order
+        self._wj("definition/pages/pages.json", meta)
+        return [p["displayName"] for p in self.pages()]
+
     # ── layouts ──
     def build_page(self, name, title=None, cards=(), charts=(), table=None, replace=False,
                    margin=24, gap=16, slicers=()) -> dict:
@@ -693,12 +909,13 @@ class ReportMixin:
                 if vt == "textbox":
                     paras = (vis.get("objects", {}).get("general", [{}])[0].get("properties", {})
                              .get("paragraphs", []))
-                    sizes = [float(str(r.get("textStyle", {}).get("fontSize", "11pt")).rstrip("pt") or 11)
-                             for p_ in paras for r in p_.get("textRuns", [])] or [11]
-                    need = self.textbox_min_height(max(sizes), max(len(paras), 1))
+                    sizes = [max([_font_pt(r.get("textStyle", {}).get("fontSize")) for r in p_.get("textRuns", [])]
+                                 or [11.0]) for p_ in paras] or [11.0]
+                    need = round(sum(sz * 4 / 3 * 1.2 for sz in sizes) + 20)
                     if h < need:
-                        warn(f"textbox is {h:g}px high; {max(sizes):g}pt x {max(len(paras), 1)} line(s) needs "
-                             f"~{need}px, so Desktop will clip it")
+                        warn(f"textbox is {h:g}px high; {len(sizes)} line(s) of "
+                             f"{'/'.join(f'{z:g}' for z in sizes)}pt need ~{need}px, so Desktop will clip it "
+                             "(lines that wrap need more)")
                 elif vt == "slicer":
                     objs = vis.get("objects", {})
                     mode = str(objs.get("data", [{}])[0].get("properties", {}).get("mode", {})
@@ -710,7 +927,8 @@ class ReportMixin:
                              f"{' with its header' if header else ''} or it scrolls/clips")
                 for m in _filter_config_problems(body.get("filterConfig")):
                     warn(m, "error")
-                if vt not in ("shape", "basicShape", "image", "actionButton"):   # decoration overlaps on purpose
+                # decoration overlaps on purpose; hidden visuals (bookmark toggles) aren't on screen
+                if vt not in ("shape", "basicShape", "image", "actionButton") and not body.get("isHidden"):
                     boxes.append((where, x, y, w, h))
             for i, (a, ax, ay, aw, ah) in enumerate(boxes):
                 for b, bx, by, bw, bh in boxes[i + 1:]:
@@ -776,6 +994,58 @@ class ReportMixin:
             issues.append({"level": "error", "where": "definition/report.json",
                            "message": f"custom theme file {ct['name']} is missing"})
         return issues
+
+
+def _font_pt(v) -> float:
+    """'14pt' | '18.6667px' | '14' | None -> points (Desktop writes both units)."""
+    m = re.match(r"^\s*([\d.]+)\s*(pt|px)?\s*$", str(v or ""))
+    if not m:
+        return 11.0
+    n = float(m.group(1))
+    return n * 0.75 if m.group(2) == "px" else n
+
+
+def _paragraph(p, style, align=None) -> dict:
+    """A textbox paragraph from: 'text' | [run, ...] | {"runs": [...], "align": ...} | raw {"textRuns": ...}.
+    run: 'text' or {"text", "size", "color", "bold", "italic", "underline", "font", "url"}; keys left out
+    use the textbox defaults (STYLE)."""
+    from cli_anything.powerbi.core.project import ProjectError
+    if isinstance(p, dict) and "textRuns" in p:
+        return p
+    if isinstance(p, dict):
+        runs, a = p.get("runs", []), p.get("align", align)
+    else:
+        runs, a = ([p] if isinstance(p, str) else p), align
+    out = []
+    for r in runs:
+        r = {"text": r} if isinstance(r, str) else dict(r)
+        st = dict(style)
+        if "size" in r:
+            st["fontSize"] = f"{float(r['size']):g}pt"
+        if "bold" in r:
+            st.pop("fontWeight", None)
+            if r["bold"]:
+                st["fontWeight"] = "bold"
+        if r.get("italic"):
+            st["fontStyle"] = "italic"
+        if r.get("underline"):
+            st["textDecoration"] = "underline"
+        if r.get("font"):
+            st["fontFamily"] = r["font"]
+        if r.get("color"):
+            if not V.HEX.match(r["color"]):
+                raise ProjectError(f"run color must be #RRGGBB, got {r['color']!r}")
+            st["color"] = r["color"].upper()
+        run = {"value": str(r.get("text", "")), "textStyle": st}
+        if r.get("url"):
+            run["url"] = r["url"]
+        out.append(run)
+    para = {"textRuns": out or [{"value": "", "textStyle": dict(style)}]}
+    if a:
+        if a not in ("left", "center", "right"):
+            raise ProjectError("align must be left, center or right")
+        para["horizontalTextAlignment"] = a
+    return para
 
 
 FILTER_TYPES = {"Categorical", "Advanced", "TopN", "RelativeDate", "RelativeTime", "Tuple", "Include", "Exclude",

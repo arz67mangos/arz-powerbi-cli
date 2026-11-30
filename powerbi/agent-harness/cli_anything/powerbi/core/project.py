@@ -339,8 +339,10 @@ class Project(PowerQueryMixin, ReportMixin):
                 rel, store, dest = key, self.files, self.definition / key
             if rel in store:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                # Desktop writes UTF-8 (BOM-less) with CRLF on Windows; keep LF-normalised text
-                dest.write_text(store[rel], encoding="utf-8")
+                if isinstance(store[rel], bytes):           # registered images
+                    dest.write_bytes(store[rel])
+                else:   # Desktop writes UTF-8 (BOM-less) with CRLF on Windows; keep LF-normalised text
+                    dest.write_text(store[rel], encoding="utf-8")
             elif dest.exists():
                 dest.unlink()
                 root = self.report_dir if key.startswith(RP) else self.definition
@@ -426,6 +428,24 @@ class Project(PowerQueryMixin, ReportMixin):
             self._set(rel, tmdl.add_measure(self.files[rel], name, expression, **kw))
         except ValueError as e:
             raise ProjectError(str(e)) from e
+
+    DTYPES = {"string": "string", "text": "string", "int": "int64", "int64": "int64", "integer": "int64",
+              "whole": "int64", "double": "double", "decimal": "decimal", "number": "double", "bool": "boolean",
+              "boolean": "boolean", "date": "dateTime", "datetime": "dateTime"}
+
+    def add_calc_column(self, table, name, expression, dtype=None) -> str:
+        """DAX calculated column, written into the table's TMDL. Desktop calculates it on the next refresh."""
+        t = None
+        if dtype:
+            t = self.DTYPES.get(dtype.lower())
+            if not t:
+                raise ProjectError(f"Unknown type {dtype!r}; use one of {', '.join(sorted(set(self.DTYPES)))}")
+        rel = self._table_rel(table)
+        try:
+            self._set(rel, tmdl.add_calculated_column(self.files[rel], name, expression, t))
+        except ValueError as e:
+            raise ProjectError(str(e)) from e
+        return t or "inferred"
 
     def update_measure(self, name, table=None, **kw):
         rel = self._table_rel(table or self.find_measure_table(name))

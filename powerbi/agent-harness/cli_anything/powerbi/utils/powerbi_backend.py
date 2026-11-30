@@ -436,13 +436,18 @@ def refresh_desktop(stem: str, timeout: float = 600) -> dict:
     time.sleep(1)
     if uia(w["pid"], "invoke", "Refresh now", "Button", "reportView").startswith("NOTFOUND"):
         return {"refreshed": False, "note": "no 'Refresh now' button (data already loaded)"}
-    start = time.time()
+    start = last = time.time()
+    clicks = 1
     time.sleep(3)
     while time.time() - start < timeout:
         bar = uia(w["pid"], "exists", "Refresh now", "Button", "reportView").startswith("FOUND")
         extra = [l for l in uia(w["pid"], "windows").splitlines() if l.startswith("WIN\t")]
         if not bar and len(extra) <= 1:             # only the main window: refresh dialog closed
             return {"refreshed": True, "seconds": round(time.time() - start, 1)}
+        if bar and len(extra) <= 1 and time.time() - last > 30 and clicks < 4:
+            # a click while Desktop is still busy opening the file is ignored; click again
+            uia(w["pid"], "invoke", "Refresh now", "Button", "reportView")
+            last, clicks = time.time(), clicks + 1
         time.sleep(2)
     raise PowerBIError(f"Refresh still running after {timeout:g}s")
 

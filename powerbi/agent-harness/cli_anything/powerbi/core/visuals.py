@@ -39,6 +39,8 @@ TYPES = {
     "matrix": ("pivotTable", {"Rows": "g", "Columns": "g", "Values": "m!"}, "Rows", "Values"),
     "table": ("tableEx", {"Values": "a!"}, None, "Values"),
     "slicer": ("slicer", {"Values": "g!"}, "Values", "Values"),
+    # roles from Desktop's map capabilities: Location, Latitude, Longitude, Legend, Size
+    "azuremap": ("azureMap", {"Category": "g", "Y": "a", "X": "a", "Series": "g", "Size": "m"}, "Category", "Size"),
 }
 BY_VISUAL_TYPE = {v[0]: k for k, v in TYPES.items()}
 
@@ -85,14 +87,37 @@ _FAMILIES = {
     "grid": ({"grid": "gridHorizontal, gridVertical, rowPadding", "columnHeaders": "fontColor, backColor",
               "values": "fontColorPrimary, backColorPrimary", "total": "totals (table)",
               "subTotals": "rowSubtotals, columnSubtotals (matrix)"}, ("table", "matrix")),
+    "azuremap": ({
+        "mapControls": "defaultStyle (road|grayscale_light|grayscale_dark|night|satellite|satellite_road_labels|"
+                       "road_shaded_relief|blank|high_contrast_light|high_contrast_dark), showLabels, "
+                       "showStylePicker, showNavigationControls, autoZoom, zoom, centerLatitude, centerLongitude",
+        "bubbleLayer": "bubbleRadius, minBubbleRadius, maxRadius, sizeByValue, mapTransparency, bubbleStrokeWidth, "
+                       "borderShow, clusteringEnabled",
+        "heatMapLayer": "show, heatMapRadius, heatMapIntensity", "legend": "show, position, showTitle",
+        "categoryLabels": "show, color, fontSize", "dataPoint": "fill (use 'visual color')"}, ("azuremap",)),
     "slicer": ({"header": "show, fontColor, textSize", "items": "fontColor, textSize",
                 "data": "mode (Basic|Dropdown|Between)", "selection": "singleSelect, selectAllCheckboxEnabled"},
                ("slicer",)),
 }
 
 
+# no-data visuals made by 'visual add image|shape' and 'page nav' (cards from Desktop's theme schema)
+_DECOR = {
+    "shape": {"shape": "tileShape (rectangle|rectangleRounded|oval|line|...), roundEdge (rounded corners)",
+              "fill": "show, fillColor, transparency", "outline": "show, lineColor, weight, transparency",
+              "rotation": "shapeAngle", "shadow": "show, color, transparency", "text": "show, text, fontColor, fontSize"},
+    "image": {"imageScaling": "imageScalingType (Normal|Fit|Fill)", "general": "imageUrl (set by 'visual add image')"},
+    "actionbutton": {"icon": "shapeType (leftArrow|rightArrow|back|reset|blank|...), lineColor, iconSize",
+                     "fill": "show, fillColor, transparency", "outline": "show, lineColor, weight",
+                     "text": "show, text, fontColor, fontSize", "visualLink": "type (PageNavigation|Back|Bookmark), "
+                     "navigationSection (page id)"},
+}
+
+
 def props_for(kind: str) -> dict:
     """{object: 'prop, prop, ...'} for an alias or visualType; container cards included."""
+    if kind.lower() in _DECOR:
+        return {**_DECOR[kind.lower()], **_CONTAINER}
     alias = kind.lower() if kind.lower() in TYPES else BY_VISUAL_TYPE.get(kind)
     if alias is None and kind.lower() == "textbox":
         return {"(text)": "use 'visual add textbox' options --size --color --align --bg --border --radius",
@@ -100,7 +125,8 @@ def props_for(kind: str) -> dict:
     for objs, members in _FAMILIES.values():
         if alias in members:
             return {**objs, **_CONTAINER}
-    raise ValueError(f"Unknown visual type '{kind}'. Built-in: {', '.join(TYPES)}, textbox")
+    raise ValueError(f"Unknown visual type '{kind}'. Built-in: {', '.join(TYPES)}, textbox, image, shape, "
+                     "actionButton")
 # custom visual guids: AppSource ones end in a 13-digit timestamp, pbiviz tools write a 32-hex suffix
 CUSTOM_GUID = re.compile(r"^[A-Za-z][A-Za-z0-9_]*([0-9]{13}|[0-9A-F]{32})(_[A-Za-z]+)?$")
 

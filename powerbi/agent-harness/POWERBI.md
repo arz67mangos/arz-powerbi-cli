@@ -104,6 +104,46 @@ its two documented, scriptable surfaces:
 - Verified in Power BI Desktop: the modern preset rendered rounded shadowed cards on a
   grey page; KPI cards, column and donut charts and the table showed correct data after refresh.
 
+## Images, shapes, navigation and page housekeeping
+
+- Images are stored like Desktop's: the file in `StaticResources/RegisteredResources/<stem><15 digits><ext>`,
+  an `Image` item in `report.json` `resourcePackages`, and referenced by
+  `{"expr":{"ResourcePackageItem":{"PackageName":"RegisteredResources","PackageType":1,"ItemName":...}}}`.
+- Page background image: `objects.background[0].properties.image.image{name,url,scaling}` plus
+  `transparency` (`30D`). Scaling is Fit, Fill or Normal. Image visual: `visualType "image"`,
+  `objects.general[0].properties.imageUrl`.
+- Shapes: `visualType "shape"`, `objects.shape[{tileShape, roundEdge}]`, `fill` and `outline` with
+  `selector {"id":"default"}` (without the selector Desktop ignores them). tileShape: rectangle,
+  rectangleRounded, line, oval, triangle, arrow...; `visual props shape` lists them.
+- Navigation buttons: `visualType "actionButton"`, `howCreated "InsertVisualButton"`,
+  `objects.icon` shapeType leftArrow/rightArrow, and `visualContainerObjects.visualLink`
+  `{show, type 'PageNavigation', navigationSection '<page id>'}`. `page nav` puts back/next at the
+  bottom right of each page (first page: next only, last page: back only).
+- `visual hide/show` sets `isHidden`; `check-visuals` skips hidden visuals for overlaps.
+- `page duplicate` / `visual copy` give new ids and remap `parentGroupName`; copying a group brings
+  its members. `page order` puts the listed pages first and keeps the rest in order.
+- Textbox `--paragraphs` JSON: a list of paragraphs; each is a string, a list of runs, or
+  `{"runs": [...], "align": "center"}`. Run keys: text, size, color, bold, italic, underline, font, url.
+  `check-visuals` estimates height per paragraph from its largest run (pt x 4/3 x 1.2, +20px), and
+  reads `px` sizes too (Desktop writes e.g. `18.6667px` = 14pt).
+- Calculated columns (`column add`): TMDL `column Name = <DAX>` with `isDataTypeInferred` when no
+  `--type` is given. Desktop computes them on refresh, so the refresh needs the table's source
+  file: if its path is missing, fix the source path (or parameter) or refresh on the machine that
+  has the file.
+- Azure map (`azureMap`): roles Category (Location), Y (Latitude), X (Longitude), Series (Legend),
+  Size. Give a Location or latitude/longitude, not both (Desktop shows "Remove Location to display
+  latitude and longitude pairs"). Format with `mapControls.*` (defaultStyle road, grayscale_light,
+  grayscale_dark, satellite, night, ...; showLabels, showStylePicker, autoZoom, zoom) and
+  `bubbleLayer.*` (bubbleRadius, minBubbleRadius, maxRadius).
+- Desktop: first open of a new project can take ~10 minutes, so give `desktop reload/verify` a large
+  `--wait`. `desktop screenshot`/`verify` use PrintWindow (no computer-use access needed);
+  `verify --no-reload` captures the open window without reopening. A save prompt is only answered
+  with `--discard-changes` ("Don't save").
+- Verified in Desktop (scratch project): background image (Fill, 30%), image visual, rounded shape
+  with outline, rich text, nav buttons on 3 pages, hidden card, duplicated/renamed/reordered pages,
+  copied visual, calculated column in a chart after refresh, and an azureMap with lat/long, Series
+  and Size in grayscale_dark.
+
 ## Report templates (core/suggest.py)
 
 - **Column roles**: names ending `ID`/`Key`/`Code`/`SKU` → key (counted, never charted);

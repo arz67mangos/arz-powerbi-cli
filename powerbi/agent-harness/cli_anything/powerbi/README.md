@@ -102,6 +102,22 @@ cli-anything-powerbi desktop reload --page Overview --screenshot shot.png   # cl
 cli-anything-powerbi desktop verify --out-dir shots     # reload + refresh, PNG of every page, check-visuals
 cli-anything-powerbi desktop screenshot shot.png                  # capture the open Desktop window
 
+# Images, shapes, navigation, page and visual housekeeping
+cli-anything-powerbi page background Overview --image bg.png --transparency 30 --scaling Fill
+cli-anything-powerbi visual add Overview image --file logo.png --x 24 --y 24 -W 120 -H 48
+cli-anything-powerbi visual add Overview shape --shape rectangleRounded --fill "#FFFFFF" --line "#CBD5E1" --radius 12
+cli-anything-powerbi visual add Overview textbox --paragraphs '[[{"text":"Revenue ","size":20,"bold":true},{"text":"(USD)","size":10,"color":"#64748B"}]]'
+cli-anything-powerbi page nav Overview Trends Detail --arrows       # back/next buttons, bottom right
+cli-anything-powerbi visual hide Overview <id>                     # or: visual show
+cli-anything-powerbi visual copy Overview <id> Trends
+cli-anything-powerbi page duplicate Overview "Overview (2)"
+cli-anything-powerbi page rename "Overview (2)" Summary
+cli-anything-powerbi page order Summary Overview                    # or: page move Summary 1
+cli-anything-powerbi column add Sales Band --dax 'IF(Sales[Amount] >= 100, "High", "Low")'
+cli-anything-powerbi visual add Map azureMap -r Y=Stores.Latitude -r X=Stores.Longitude -r "Size=[Revenue]"
+cli-anything-powerbi visual format Map <id> mapControls.defaultStyle=grayscale_light mapControls.showLabels=false
+cli-anything-powerbi desktop verify --no-reload --out-dir shots     # PNGs of the open window, no reopen
+
 # Service
 cli-anything-powerbi auth login
 cli-anything-powerbi workspace list
@@ -126,7 +142,7 @@ POWERBI_LIVE=1 POWERBI_LIVE_DATASET=<id> POWERBI_LIVE_WORKSPACE=<id> python -m p
 ## Limits
 
 Report editing covers themes, pages, 25 visual types, formatting, colours, sorting and custom
-visuals, but not conditional formatting, bookmarks or maps. Custom-visual storage and the
+visuals, images, shapes, page navigation and Azure maps, but not conditional formatting or bookmarks. Custom-visual storage and the
 advanced types were checked in Desktop. There's no local DAX
 against a running Desktop instance, no PBIP deploy, and `model.bim` (TMSL) models are
 rejected. See `POWERBI.md`.
